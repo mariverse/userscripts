@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         URL Cleaner
 // @namespace    https://github.com/mariverse/userscripts
-// @version      1.0.9
+// @version      1.0.10
 // @license      MIT
 // @description  清理网址参数，并在 X/Twitter 点击前解析 t.co 短链。
 // @author       mariverse
@@ -108,6 +108,10 @@
                 'ev', 'stock', 'area', 'shopid', 'category', 'enc', 'wq', 'pid'
             ])
         },
+        {
+            matches: (host) => hostIs(host, 'jlc.com'),
+            remove: new Set(['jlc_vid', 'jspm'])
+        },
         // rules to remove all *.szlcsc.com/* site's utm parameters
         {
             matches: (host, path) => hostIs(host, 'szlcsc.com'),
@@ -126,9 +130,7 @@
         return host === domain || host.endsWith('.' + domain);
     }
 
-    function isProtectedUrl(url) {
-        const host = url.hostname.toLowerCase();
-        const path = url.pathname.toLowerCase();
+    function isProtectedUrl(host, path) {
         if (/^(login|signin|sign-in|passport|auth|oauth|account|accounts|checkout|payment|pay|secure|captcha|verify)([.-]|$)/.test(host)) return true;
         return /(^|\/)(login|signin|sign-in|logout|auth|oauth[^/]*|authorize[^/]*|checkout|payment|pay|captcha|verify|verification)(\/|$)/.test(path);
     }
@@ -136,13 +138,28 @@
     function clean(input) {
         let url;
         try { url = new URL(input, page.location.href); } catch (_) { return input; }
-        if (!url.search || (url.protocol !== 'http:' && url.protocol !== 'https:') || isProtectedUrl(url)) return url.href;
+        const route = /^#!?(\/[^?#]*)\?([^#]*)(#.*)?$/.exec(url.hash);
+        if ((!url.search && !route) || (url.protocol !== 'http:' && url.protocol !== 'https:')) return url.href;
         const host = url.hostname.toLowerCase();
         const path = url.pathname.toLowerCase();
+        const routePath = route?.[1].toLowerCase();
+        if (isProtectedUrl(host, path) || (route && isProtectedUrl(host, routePath))) return url.href;
         const sharedRules = sharedParamRules.filter((entry) => entry.matches(host));
+        const search = url.search && cleanQuery(url.search.slice(1), host, path, sharedRules);
+        if (search === null) return url.href;
+        const query = route && cleanQuery(route[2], host, routePath, sharedRules);
+        if (route && query === null) return url.href;
+        if (search !== url.search.slice(1)) url.search = search ? '?' + search : '';
+        if (route && query !== route[2]) {
+            url.hash = url.hash.slice(0, url.hash.indexOf('?')) + (query ? '?' + query : '') + (route[3] || '');
+        }
+        return url.href;
+    }
+
+    function cleanQuery(query, host, path, sharedRules) {
         const rule = siteParamRules.find((entry) => entry.matches(host, path));
         const allowed = rule?.allowOnly;
-        const fields = url.search.slice(1).split('&');
+        const fields = query.split('&');
         const kept = [];
         for (const field of fields) {
             const separator = field.indexOf('=');
@@ -150,7 +167,7 @@
             let key;
             try { key = decodeURIComponent(rawKey.replace(/\+/g, ' ')).toLowerCase(); }
             catch (_) { kept.push(field); continue; }
-            if (protectedQueryKey.test(key)) return url.href;
+            if (protectedQueryKey.test(key)) return null;
             if (!rule?.keep?.has(key)) {
                 if (key.startsWith('utm_') || trackingParams.has(key) || rule?.remove?.has(key) ||
                     sharedRules.some((entry) => entry.remove.has(key))) continue;
@@ -158,8 +175,7 @@
             }
             kept.push(field);
         }
-        if (kept.length !== fields.length) url.search = kept.join('&');
-        return url.href;
+        return kept.length === fields.length ? query : kept.join('&');
     }
 
     function cleanCurrent() {
